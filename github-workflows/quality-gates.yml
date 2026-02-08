@@ -1,0 +1,198 @@
+name: Quality Gates
+
+on:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - 'apps/**'
+      - 'services/**'
+      - 'packages/**'
+
+concurrency:
+  group: quality-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: '24'
+
+jobs:
+  coverage-enforcement:
+    name: Coverage Threshold Check
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: your_app_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Fetch main for comparison
+        run: git fetch origin main:refs/remotes/origin/main --depth=1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests with coverage
+        run: npx turbo run test --filter='...[origin/main]' -- --coverage --coverageReporters=json-summary,lcov
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/your_app_test
+          REDIS_URL: redis://localhost:6379
+          NODE_ENV: test
+
+      - name: Enforce coverage thresholds
+        id: coverage
+        run: |
+          THRESHOLD=80
+          REPORT=""
+          FAILED=false
+
+          for file in $(find . -name 'coverage-summary.json' -not -path '*/node_modules/*'); do
+            PKG=$(dirname "$file" | sed 's|/coverage||')
+            LINES=$(jq -r '.total.lines.pct // 0' "$file")
+            BRANCHES=$(jq -r '.total.branches.pct // 0' "$file")
+            FUNCS=$(jq -r '.total.functions.pct // 0' "$file")
+
+            STATUS="pass"
+            if (( $(echo "$LINES < $THRESHOLD" | bc -l 2>/dev/null || echo 0) )); then
+              STATUS="FAIL"
+              FAILED=true
+            fi
+
+            REPORT+="| $PKG | ${LINES}% | ${BRANCHES}% | ${FUNCS}% | $STATUS |\n"
+          done
+
+          echo "report<<EOF" >> $GITHUB_OUTPUT
+          echo -e "$REPORT" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+          echo "failed=$FAILED" >> $GITHUB_OUTPUT
+
+      - name: Post coverage report on PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const report = `${{ steps.coverage.outputs.report }}`;
+            const failed = '${{ steps.coverage.outputs.failed }}' === 'true';
+
+            let body = `## Coverage Report\n\n`;
+            body += `Threshold: **80%** line coverage\n\n`;
+            body += `| Package | Lines | Branches | Functions | Status |\n`;
+            body += `|---------|-------|----------|-----------|--------|\n`;
+            body += report + '\n';
+
+            if (failed) {
+              body += `\n> Coverage is below threshold. Add tests before merging to main.\n`;
+            } else {
+              body += `\nAll packages meet coverage threshold.\n`;
+            }
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner, repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find(c => c.body.includes('## Coverage Report'));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner, repo: context.repo.repo,
+                comment_id: existing.id, body
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner, repo: context.repo.repo,
+                issue_number: context.issue.number, body
+              });
+            }
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v4
+        if: always()
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false
+
+  bundle-size-check:
+    name: Bundle Size Analysis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web apps
+        run: npx turbo run build --filter=web-app --filter=admin-app
+
+      - name: Analyze and report bundle sizes
+        id: bundle
+        run: |
+          REPORT=""
+          for app in web-app admin-app; do
+            BUILD_DIR="apps/$app/.next"
+            if [ -d "$BUILD_DIR/static" ]; then
+              JS_SIZE=$(find "$BUILD_DIR/static" -name "*.js" -exec wc -c {} + 2>/dev/null | tail -1 | awk '{print $1}')
+              CSS_SIZE=$(find "$BUILD_DIR/static" -name "*.css" -exec wc -c {} + 2>/dev/null | tail -1 | awk '{print $1}')
+              JS_KB=$((${JS_SIZE:-0} / 1024))
+              CSS_KB=$((${CSS_SIZE:-0} / 1024))
+              REPORT+="| $app | ${JS_KB}KB | ${CSS_KB}KB |\n"
+            fi
+          done
+          echo "report<<EOF" >> $GITHUB_OUTPUT
+          echo -e "$REPORT" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      - name: Post bundle size on PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const report = `${{ steps.bundle.outputs.report }}`;
+            let body = `## Bundle Size Report\n\n`;
+            body += `| App | JS Bundle | CSS Bundle |\n`;
+            body += `|-----|-----------|------------|\n`;
+            body += report;
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner, repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find(c => c.body.includes('## Bundle Size Report'));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner, repo: context.repo.repo,
+                comment_id: existing.id, body
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner, repo: context.repo.repo,
+                issue_number: context.issue.number, body
+              });
+            }

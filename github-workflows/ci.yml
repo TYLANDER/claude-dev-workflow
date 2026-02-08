@@ -1,0 +1,1056 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.vscode/**'
+      - '.cursor/**'
+      - '.cursorrules'
+      - '.cursorignore'
+      - '.claude/**'
+      - 'claude-swarm/**'
+      - '.claude-skills/**'
+      - 'certificates/**'
+      - '.editorconfig'
+      - '.prettierrc'
+      - '.prettierignore'
+      - 'LICENSE'
+      - '**.png'
+      - '**.jpg'
+      - '**.jpeg'
+      - '**.gif'
+      - '**.svg'
+  pull_request:
+    branches: [main, develop]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.vscode/**'
+      - '.cursor/**'
+      - '.cursorrules'
+      - '.cursorignore'
+      - '.claude/**'
+      - 'claude-swarm/**'
+      - '.claude-skills/**'
+      - 'certificates/**'
+      - '.editorconfig'
+      - '.prettierrc'
+      - '.prettierignore'
+      - 'LICENSE'
+      - '**.png'
+      - '**.jpg'
+      - '**.jpeg'
+      - '**.gif'
+      - '**.svg'
+  merge_group:
+    branches: [main, develop]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: '24'
+  TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+  TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+
+jobs:
+  # ──────────────────────────────────────────────────────────────────
+  # Tier 0: Trust Detection & Change Analysis
+  # ──────────────────────────────────────────────────────────────────
+
+  # Determine trust level based on commit validation markers
+  check-trust-level:
+    runs-on: ubuntu-latest
+    outputs:
+      trust_level: ${{ steps.check.outputs.trust_level }}
+      checks_run: ${{ steps.check.outputs.checks_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Determine trust level
+        id: check
+        run: |
+          COMMIT_MSG=$(git log -1 --pretty=%B)
+
+          # Extract validation fields from commit message
+          VALIDATED_BY=$(echo "$COMMIT_MSG" | grep -oP 'Validated-By: \K.*' || echo "")
+          CHECKS_RUN=$(echo "$COMMIT_MSG" | grep -oP 'Checks-Run: \K.*' || echo "")
+          FILES_HASH=$(echo "$COMMIT_MSG" | grep -oP 'Files-Hash: \K.*' || echo "")
+
+          if [ -z "$VALIDATED_BY" ]; then
+            echo "trust_level=full" >> $GITHUB_OUTPUT
+            echo "checks_run=" >> $GITHUB_OUTPUT
+            echo "## Trust Level: FULL" >> $GITHUB_STEP_SUMMARY
+            echo "No local validation marker found. Running complete CI pipeline." >> $GITHUB_STEP_SUMMARY
+          else
+            # Verify the files hash matches actual changed files
+            ACTUAL_HASH=$(git diff --name-only HEAD~1 2>/dev/null | sort | sha256sum | cut -c1-8)
+            if [ "$FILES_HASH" = "$ACTUAL_HASH" ] && [ -n "$FILES_HASH" ]; then
+              echo "trust_level=verified" >> $GITHUB_OUTPUT
+              echo "## Trust Level: VERIFIED" >> $GITHUB_STEP_SUMMARY
+              echo "Local validation marker found with matching files hash." >> $GITHUB_STEP_SUMMARY
+            else
+              echo "trust_level=light" >> $GITHUB_OUTPUT
+              echo "## Trust Level: LIGHT" >> $GITHUB_STEP_SUMMARY
+              echo "Local validation marker found but files hash mismatch." >> $GITHUB_STEP_SUMMARY
+            fi
+            echo "checks_run=$CHECKS_RUN" >> $GITHUB_OUTPUT
+            echo "Checks already run locally: $CHECKS_RUN" >> $GITHUB_STEP_SUMMARY
+          fi
+
+  # Detect which packages/apps have changed
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      packages: ${{ steps.filter.outputs.packages }}
+      apps: ${{ steps.filter.outputs.apps }}
+      services: ${{ steps.filter.outputs.services }}
+      ios: ${{ steps.filter.outputs.ios }}
+      # Uncomment if you have additional mobile apps:
+      # ios_secondary: ${{ steps.filter.outputs.ios_secondary }}
+      # android: ${{ steps.filter.outputs.android }}
+      dotnet: ${{ steps.filter.outputs.dotnet }}
+      workflows: ${{ steps.filter.outputs.workflows }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            packages:
+              - 'packages/**'
+            apps:
+              - 'apps/web-app/**'
+              - 'apps/admin-app/**'
+              - 'apps/dashboard-app/**'
+              # Add additional web app paths here
+            services:
+              - 'services/api-gateway/**'
+              - 'services/api-service/**'
+              # Add additional Node.js service paths here
+            ios:
+              - 'apps/your-ios-app/**'
+            # Uncomment and customize if you have additional mobile apps:
+            # ios_secondary:
+            #   - 'apps/your-secondary-ios-app/**'
+            # android:
+            #   - 'apps/your-android-app/**'
+            dotnet:
+              - 'services/backend-service/**'
+              # Add additional .NET service paths here
+            workflows:
+              - '.github/workflows/**'
+
+  # ──────────────────────────────────────────────────────────────────
+  # Tier 1: Light Verification (trusted commits only)
+  # ──────────────────────────────────────────────────────────────────
+
+  # Fast path for locally-validated commits — sanity check only
+  verify-light:
+    runs-on: ubuntu-latest
+    needs: [check-trust-level, changes]
+    if: |
+      needs.check-trust-level.outputs.trust_level != 'full' &&
+      (needs.changes.outputs.packages == 'true' || needs.changes.outputs.apps == 'true' || needs.changes.outputs.services == 'true')
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Fetch main branch for turbo comparison
+        run: git fetch origin main:refs/remotes/origin/main --depth=1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Quick type check (sanity)
+        run: npx turbo run type-check --filter='...[origin/main]' --output-logs=errors-only
+
+      - name: Quick build check
+        run: npx turbo run build --filter='...[origin/main]' --output-logs=errors-only
+
+  # ──────────────────────────────────────────────────────────────────
+  # Tier 2: Full Validation (untrusted commits)
+  # lint and test-node now run in PARALLEL (was sequential before)
+  # ──────────────────────────────────────────────────────────────────
+
+  # Lint and type-check
+  lint:
+    runs-on: ubuntu-latest
+    needs: [changes, check-trust-level]
+    if: |
+      needs.check-trust-level.outputs.trust_level == 'full' &&
+      (needs.changes.outputs.packages == 'true' || needs.changes.outputs.apps == 'true' || needs.changes.outputs.services == 'true')
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Fetch main branch for turbo comparison
+        run: git fetch origin main:refs/remotes/origin/main --depth=1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Turbo lint
+        run: npx turbo run lint --filter='...[origin/main]'
+
+      - name: Run type checking
+        run: npx turbo run type-check --filter='...[origin/main]'
+
+      - name: Lint commit messages
+        if: github.event_name == 'pull_request'
+        run: |
+          COMMITS=$(git log --format="%s" origin/${{ github.base_ref }}..HEAD 2>/dev/null || echo "")
+          if [ -n "$COMMITS" ]; then
+            FAILED=false
+            echo "$COMMITS" | while read -r msg; do
+              if ! echo "$msg" | grep -qE "^(feat|fix|docs|style|refactor|test|chore|perf|ci|build|revert|Merge)"; then
+                echo "::warning::Non-conventional commit: $msg"
+              fi
+            done
+          fi
+
+  # Run tests for Node.js packages and services (PARALLEL with lint)
+  test-node:
+    runs-on: ubuntu-latest
+    needs: [changes, check-trust-level]
+    if: |
+      needs.check-trust-level.outputs.trust_level == 'full' &&
+      (needs.changes.outputs.packages == 'true' || needs.changes.outputs.apps == 'true' || needs.changes.outputs.services == 'true')
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: your_app_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Fetch main branch for turbo comparison
+        run: git fetch origin main:refs/remotes/origin/main --depth=1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests with coverage
+        run: npx turbo run test --filter='...[origin/main]' -- --coverage
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/your_app_test
+          REDIS_URL: redis://localhost:6379
+          NODE_ENV: test
+
+      - name: Check coverage threshold
+        id: coverage-check
+        if: always()
+        run: |
+          THRESHOLD=80
+          FAILED=false
+
+          for file in $(find . -name 'coverage-summary.json' -not -path '*/node_modules/*' 2>/dev/null); do
+            PACKAGE=$(dirname "$file" | sed 's|^\./||' | sed 's|/coverage||')
+            LINES=$(jq -r '.total.lines.pct // 0' "$file" 2>/dev/null || echo "0")
+
+            echo "| $PACKAGE | Lines: ${LINES}% |"
+
+            if [ "$(echo "$LINES < $THRESHOLD" | bc -l 2>/dev/null || echo 0)" -eq 1 ]; then
+              echo "::warning::$PACKAGE line coverage ${LINES}% is below ${THRESHOLD}%"
+              FAILED=true
+            fi
+          done
+
+          echo "below_threshold=$FAILED" >> $GITHUB_OUTPUT
+
+      - name: Warn if coverage below threshold
+        if: steps.coverage-check.outputs.below_threshold == 'true'
+        run: |
+          echo "::warning::Some packages have coverage below 80%. See coverage report for details."
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v4
+        if: always()
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false
+          files: ./apps/web-app/coverage/lcov.info,./services/*/coverage/lcov.info
+          flags: unittests
+          name: codecov-umbrella
+
+      - name: Detect flaky tests
+        if: always()
+        run: |
+          find . -name 'test-results.json' -not -path '*/node_modules/*' 2>/dev/null | while read f; do
+            RETRIED=$(jq '[.testResults[]?.testResults[]? | select(.status == "passed" and (.retryReasons | length) > 0)] | length' "$f" 2>/dev/null || echo 0)
+            if [ "$RETRIED" -gt 0 ]; then
+              echo "::warning::$RETRIED tests passed after retry (potentially flaky) in $(dirname $f)"
+            fi
+          done
+
+  # Build all Node.js apps and services (depends on lint + test)
+  build-node:
+    runs-on: ubuntu-latest
+    needs: [lint, test-node]
+    if: always() && !contains(needs.*.result, 'failure')
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Fetch main branch for turbo comparison
+        run: git fetch origin main:refs/remotes/origin/main --depth=1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build all packages
+        run: npx turbo run build --filter='...[origin/main]'
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-artifacts
+          path: |
+            apps/*/dist
+            apps/*/.next
+            packages/*/dist
+            services/*/dist
+          retention-days: 7
+
+  # ──────────────────────────────────────────────────────────────────
+  # Tier 2: Platform-Specific Builds (independent, parallel)
+  # ──────────────────────────────────────────────────────────────────
+
+  # Build and test .NET services
+  build-dotnet:
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.dotnet == 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('services/backend-service/**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      - name: Restore dependencies
+        run: dotnet restore services/backend-service/YourApp.sln
+
+      - name: Build
+        run: dotnet build services/backend-service/YourApp.sln --configuration Release --no-restore
+
+      - name: Test with coverage
+        run: |
+          dotnet test services/backend-service/YourApp.sln \
+            --configuration Release \
+            --no-build \
+            --verbosity normal \
+            --collect:"XPlat Code Coverage" \
+            --results-directory ./coverage
+
+      - name: Generate coverage report
+        run: |
+          dotnet tool install -g dotnet-reportgenerator-globaltool || true
+          reportgenerator \
+            -reports:"./coverage/**/coverage.cobertura.xml" \
+            -targetdir:"./coverage/report" \
+            -reporttypes:"Html;Cobertura;lcov"
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v4
+        if: always()
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false
+          files: ./coverage/**/coverage.cobertura.xml,./coverage/report/lcov.info
+          flags: dotnet
+          name: dotnet-coverage
+
+  # Security scanning
+  security:
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.packages == 'true' || needs.changes.outputs.apps == 'true' || needs.changes.outputs.services == 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run npm audit
+        run: npm audit --audit-level=high
+        continue-on-error: true
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          severity: 'CRITICAL,HIGH'
+          exit-code: '0'
+
+  # iOS build validation (runs on macOS)
+  build-ios:
+    runs-on: macos-14
+    needs: changes
+    if: needs.changes.outputs.ios == 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode version
+        run: sudo xcode-select -s /Applications/Xcode_15.4.app
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build iOS app
+        working-directory: apps/your-ios-app
+        run: |
+          xcodebuild clean build \
+            -project YourApp.xcodeproj \
+            -scheme YourApp \
+            -destination 'platform=iOS Simulator,name=iPhone 15 Pro' \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
+            | xcpretty
+
+      - name: Run tests
+        working-directory: apps/your-ios-app
+        run: |
+          xcodebuild test \
+            -project YourApp.xcodeproj \
+            -scheme YourApp \
+            -destination 'platform=iOS Simulator,name=iPhone 15 Pro' \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
+            | xcpretty
+        continue-on-error: true
+
+  # ──────────────────────────────────────────────────────────────────
+  # Additional Mobile Build Jobs (uncomment and customize as needed)
+  # ──────────────────────────────────────────────────────────────────
+
+  # # Secondary iOS app build (e.g., driver app, companion app)
+  # build-ios-secondary:
+  #   runs-on: macos-14
+  #   needs: changes
+  #   if: needs.changes.outputs.ios_secondary == 'true'
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - name: Select Xcode version
+  #       run: sudo xcode-select -s /Applications/Xcode_15.4.app
+  #     - name: Build iOS app
+  #       working-directory: apps/your-secondary-ios-app
+  #       run: |
+  #         xcodebuild clean build \
+  #           -project YourSecondaryApp.xcodeproj \
+  #           -scheme YourSecondaryApp \
+  #           -destination 'platform=iOS Simulator,name=iPhone 15 Pro' \
+  #           -configuration Debug \
+  #           CODE_SIGNING_ALLOWED=NO \
+  #           | xcpretty
+
+  # # Android app build
+  # build-android:
+  #   runs-on: ubuntu-latest
+  #   needs: changes
+  #   if: needs.changes.outputs.android == 'true'
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - name: Set up JDK 17
+  #       uses: actions/setup-java@v4
+  #       with:
+  #         java-version: '17'
+  #         distribution: 'temurin'
+  #         cache: gradle
+  #     - name: Setup Android SDK
+  #       uses: android-actions/setup-android@v3
+  #     - name: Grant execute permission for gradlew
+  #       working-directory: apps/your-android-app
+  #       run: chmod +x gradlew
+  #     - name: Build Android app
+  #       working-directory: apps/your-android-app
+  #       run: ./gradlew assembleDebug --no-daemon
+  #     - name: Run unit tests
+  #       working-directory: apps/your-android-app
+  #       run: ./gradlew testDebugUnitTest --no-daemon
+  #     - name: Run lint checks
+  #       working-directory: apps/your-android-app
+  #       run: ./gradlew lintDebug --no-daemon
+  #       continue-on-error: true
+  #     - name: Upload build artifacts
+  #       uses: actions/upload-artifact@v4
+  #       with:
+  #         name: android-apk
+  #         path: apps/your-android-app/app/build/outputs/apk/debug/
+  #         retention-days: 7
+
+  # ──────────────────────────────────────────────────────────────────
+  # Tier 2: Post-Build Checks (E2E, Accessibility — parallel)
+  # ──────────────────────────────────────────────────────────────────
+
+  # E2E tests with Playwright
+  e2e-tests:
+    runs-on: ubuntu-latest
+    needs: [build-node]
+    if: needs.build-node.result == 'success'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('apps/web-app/package.json') }}
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+        working-directory: apps/web-app
+
+      - name: Run E2E tests
+        run: npm run test:e2e -- --project=chromium
+        working-directory: apps/web-app
+        env:
+          CI: true
+
+      - name: Upload Playwright report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playwright-report
+          path: apps/web-app/playwright-report/
+          retention-days: 14
+
+      - name: Upload test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results
+          path: apps/web-app/test-results/
+          retention-days: 7
+
+  # Accessibility testing (WCAG 2.2 AA compliance)
+  accessibility:
+    runs-on: ubuntu-latest
+    needs: [build-node]
+    if: needs.build-node.result == 'success'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('apps/web-app/package.json') }}
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+        working-directory: apps/web-app
+
+      - name: Run Accessibility Tests
+        run: npm run test:e2e -- accessibility.spec.ts --project=chromium
+        working-directory: apps/web-app
+        env:
+          CI: true
+
+      - name: Upload Accessibility Report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: accessibility-report
+          path: apps/web-app/playwright-report/
+          retention-days: 30
+
+      - name: Comment on PR with A11y Results
+        if: failure() && github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: '## Accessibility Check Failed\n\nThis PR introduces accessibility violations. Please review the accessibility report artifact and fix the issues before merging.\n\nFor details, see the [Accessibility Report](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}#artifacts).'
+            })
+
+  # ──────────────────────────────────────────────────────────────────
+  # Tier 2: Deployment Artifacts
+  # ──────────────────────────────────────────────────────────────────
+
+  # Docker image builds (for services)
+  # Customize the registry login step for your deployment target:
+  #   - Azure Container Registry (ACR): use docker/login-action with registry/username/password
+  #   - AWS ECR: use aws-actions/amazon-ecr-login
+  #   - Google Artifact Registry: use google-github-actions/auth + docker/login-action
+  #   - Docker Hub: use docker/login-action with username/password
+  #   - GitHub Container Registry (GHCR): use docker/login-action with ghcr.io
+  docker:
+    runs-on: ubuntu-latest
+    needs: [build-node]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
+    env:
+      CONTAINER_REGISTRY: ${{ secrets.CONTAINER_REGISTRY }}
+    strategy:
+      matrix:
+        service:
+          - name: api-gateway
+            path: services/api-gateway
+          - name: api-service
+            path: services/api-service
+          # Add additional services here
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Customize for your deployment target (see comment above)
+      - name: Login to container registry
+        if: env.CONTAINER_REGISTRY != ''
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.CONTAINER_REGISTRY }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ secrets.CONTAINER_REGISTRY }}/${{ matrix.service.name }}
+          tags: |
+            type=ref,event=branch
+            type=sha,prefix=
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v5
+        with:
+          context: ${{ matrix.service.path }}
+          push: ${{ env.CONTAINER_REGISTRY != '' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # Generate Software Bill of Materials (SBOM)
+  sbom:
+    runs-on: ubuntu-latest
+    needs: [build-node]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate npm SBOM
+        run: |
+          npx @cyclonedx/cyclonedx-npm --output-file sbom-npm.json --output-format json || echo "SBOM generation failed, continuing..."
+
+      - name: Install Syft
+        uses: anchore/sbom-action/download-syft@v0
+
+      - name: Generate filesystem SBOM with Syft
+        run: |
+          syft . -o spdx-json=sbom-spdx.json -o cyclonedx-json=sbom-cyclonedx.json || echo "Syft SBOM generation failed, continuing..."
+
+      - name: Upload SBOM artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-artifacts
+          path: |
+            sbom-*.json
+          retention-days: 90
+
+      - name: Attach SBOM to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v1
+        with:
+          files: |
+            sbom-*.json
+
+  # ──────────────────────────────────────────────────────────────────
+  # Status Gate — Single required check for branch protection
+  # ──────────────────────────────────────────────────────────────────
+
+  ci-status:
+    name: CI Status Gate
+    runs-on: ubuntu-latest
+    needs:
+      - check-trust-level
+      - changes
+      - verify-light
+      - lint
+      - test-node
+      - build-node
+      - build-dotnet
+      - build-ios
+      - security
+      # Uncomment if you have additional mobile build jobs:
+      # - build-ios-secondary
+      # - build-android
+    if: always()
+    steps:
+      - name: Evaluate CI results
+        run: |
+          TRUST="${{ needs.check-trust-level.outputs.trust_level }}"
+          echo "Trust level: $TRUST"
+
+          if [ "$TRUST" != "full" ]; then
+            # Trusted path: only verify-light must pass (or be skipped if no changes)
+            VL="${{ needs.verify-light.result }}"
+            if [ "$VL" = "failure" ]; then
+              echo "::error::Light verification failed for trusted commit"
+              exit 1
+            fi
+            echo "Trusted commit — light verification passed or skipped"
+          else
+            # Full path: check core jobs (skipped is OK — means no relevant changes)
+            for job_result in "${{ needs.lint.result }}" "${{ needs.test-node.result }}" "${{ needs.build-node.result }}"; do
+              if [ "$job_result" = "failure" ]; then
+                echo "::error::Required CI job failed"
+                exit 1
+              fi
+            done
+
+            # Check platform builds (failure is real, skipped is fine)
+            for job_result in "${{ needs.build-dotnet.result }}" "${{ needs.build-ios.result }}"; do
+              if [ "$job_result" = "failure" ]; then
+                echo "::error::Platform build failed"
+                exit 1
+              fi
+            done
+          fi
+
+          echo "All required CI checks passed"
+          echo "## CI Status: PASSED" >> $GITHUB_STEP_SUMMARY
+
+  # ──────────────────────────────────────────────────────────────────
+  # Observability & Diagnostics
+  # ──────────────────────────────────────────────────────────────────
+
+  # DORA Metrics Tracking
+  dora-metrics:
+    runs-on: ubuntu-latest
+    needs: [ci-status]
+    if: always() && github.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Calculate Lead Time for Changes
+        id: lead-time
+        run: |
+          FIRST_COMMIT_TIME=$(git log --format=%ct -1 ${{ github.sha }})
+          CURRENT_TIME=$(date +%s)
+          LEAD_TIME_SECONDS=$((CURRENT_TIME - FIRST_COMMIT_TIME))
+          LEAD_TIME_HOURS=$((LEAD_TIME_SECONDS / 3600))
+          echo "lead_time_hours=$LEAD_TIME_HOURS" >> $GITHUB_OUTPUT
+          echo "lead_time_seconds=$LEAD_TIME_SECONDS" >> $GITHUB_OUTPUT
+
+      - name: Calculate Deployment Frequency
+        id: deploy-freq
+        run: |
+          WEEK_AGO=$(date -d '7 days ago' +%Y-%m-%d 2>/dev/null || date -v-7d +%Y-%m-%d)
+          DEPLOY_COUNT=$(git log --oneline --since="$WEEK_AGO" --first-parent origin/main 2>/dev/null | wc -l || echo "0")
+          echo "weekly_deploys=$DEPLOY_COUNT" >> $GITHUB_OUTPUT
+
+      - name: Record DORA Metrics
+        run: |
+          echo "## DORA Metrics Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Metric | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|--------|-------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Lead Time for Changes | ${{ steps.lead-time.outputs.lead_time_hours }} hours |" >> $GITHUB_STEP_SUMMARY
+          echo "| Weekly Deployment Count | ${{ steps.deploy-freq.outputs.weekly_deploys }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Branch | ${{ github.ref_name }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Commit | ${{ github.sha }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| CI Status | ${{ needs.ci-status.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "_Metrics captured at $(date -u +"%Y-%m-%dT%H:%M:%SZ")_" >> $GITHUB_STEP_SUMMARY
+
+      - name: Export DORA metrics as JSON
+        run: |
+          mkdir -p metrics
+          cat > metrics/dora-${{ github.run_number }}.json << EOF
+          {
+            "timestamp": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
+            "commit": "${{ github.sha }}",
+            "branch": "${{ github.ref_name }}",
+            "run_number": ${{ github.run_number }},
+            "lead_time_seconds": ${{ steps.lead-time.outputs.lead_time_seconds }},
+            "lead_time_hours": ${{ steps.lead-time.outputs.lead_time_hours }},
+            "weekly_deploy_count": ${{ steps.deploy-freq.outputs.weekly_deploys }},
+            "ci_status": "${{ needs.ci-status.result }}"
+          }
+          EOF
+
+      - name: Upload DORA metrics
+        uses: actions/upload-artifact@v4
+        with:
+          name: dora-metrics-${{ github.run_number }}
+          path: metrics/
+          retention-days: 365
+
+  # CI Failure Diagnosis - runs when tests or build fail
+  diagnose-failure:
+    runs-on: ubuntu-latest
+    needs: [lint, test-node, build-node]
+    if: failure() && github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download test artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: '*-report*'
+          path: ./reports
+          merge-multiple: true
+        continue-on-error: true
+
+      - name: Analyze failures
+        id: analyze
+        run: |
+          DIAGNOSIS=""
+
+          if [ "${{ needs.lint.result }}" = "failure" ]; then
+            DIAGNOSIS+="### Lint/Type Check Failures\n\n"
+            DIAGNOSIS+="The lint or type check step failed. Common causes:\n"
+            DIAGNOSIS+="- ESLint errors (unused variables, missing imports)\n"
+            DIAGNOSIS+="- TypeScript type errors\n"
+            DIAGNOSIS+="- Formatting issues\n\n"
+            DIAGNOSIS+="**Fix:** Run 'npm run lint -- --fix' and 'npx turbo run type-check' locally.\n\n"
+          fi
+
+          if [ "${{ needs.test-node.result }}" = "failure" ]; then
+            DIAGNOSIS+="### Test Failures\n\n"
+            DIAGNOSIS+="Unit or integration tests failed. Check:\n"
+            DIAGNOSIS+="- Test output in the Actions logs\n"
+            DIAGNOSIS+="- Database connection issues (tests use PostgreSQL/Redis containers)\n"
+            DIAGNOSIS+="- Recently modified test files\n\n"
+            DIAGNOSIS+="**Fix:** Run 'npm run test' locally to reproduce failures.\n\n"
+          fi
+
+          if [ "${{ needs.build-node.result }}" = "failure" ]; then
+            DIAGNOSIS+="### Build Failures\n\n"
+            DIAGNOSIS+="The build step failed. Common causes:\n"
+            DIAGNOSIS+="- Import errors for missing modules\n"
+            DIAGNOSIS+="- TypeScript compilation errors\n"
+            DIAGNOSIS+="- Missing environment variables\n\n"
+            DIAGNOSIS+="**Fix:** Run 'npm run build' locally to see detailed errors.\n\n"
+          fi
+
+          echo "diagnosis<<EOF" >> $GITHUB_OUTPUT
+          echo -e "$DIAGNOSIS" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      - name: Post diagnosis comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const diagnosis = `${{ steps.analyze.outputs.diagnosis }}`;
+
+            let body = `## CI Failure Diagnosis\n\n`;
+            body += `The CI pipeline failed. Here's what we found:\n\n`;
+            body += diagnosis;
+            body += `\n---\n`;
+            body += `### Quick Fix Commands\n\n`;
+            body += `\`\`\`bash\n`;
+            body += `# Fix linting issues\n`;
+            body += `npm run lint -- --fix\n\n`;
+            body += `# Check types\n`;
+            body += `npx turbo run type-check\n\n`;
+            body += `# Run tests locally\n`;
+            body += `npm run test\n\n`;
+            body += `# Full validation\n`;
+            body += `npm run build\n`;
+            body += `\`\`\`\n\n`;
+            body += `[View full CI logs](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})\n`;
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+
+            const botComment = comments.find(comment =>
+              comment.user.type === 'Bot' &&
+              comment.body.includes('## CI Failure Diagnosis')
+            );
+
+            if (botComment) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: botComment.id,
+                body: body
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body: body
+              });
+            }
+
+  # Create GitHub issue when CI fails on main/develop
+  create-failure-issue:
+    name: Create Issue for CI Failure
+    needs: [ci-status]
+    if: |
+      needs.ci-status.result == 'failure' &&
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate failure report
+        run: |
+          cat << 'REPORT_EOF' > failure-report.md
+          ## CI Failure Report
+
+          **Branch:** `${{ github.ref_name }}`
+          **Commit:** [`${{ github.sha }}`](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }})
+          **Author:** @${{ github.actor }}
+          **Workflow Run:** [View Logs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+
+          ### Quick Links
+          - [View Full Logs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+          - [Compare Changes](${{ github.server_url }}/${{ github.repository }}/compare/${{ github.event.before }}...${{ github.sha }})
+
+          ---
+          _This issue was automatically created by CI. It will be updated if subsequent commits also fail._
+          REPORT_EOF
+
+      - name: Check for existing open issue
+        id: check-issue
+        run: |
+          EXISTING=$(gh issue list \
+            --state open \
+            --label "ci-failure" \
+            --search "CI Failure: ${{ github.ref_name }}" \
+            --json number \
+            --jq '.[0].number // empty')
+          echo "existing_issue=$EXISTING" >> $GITHUB_OUTPUT
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create new issue
+        if: steps.check-issue.outputs.existing_issue == ''
+        run: |
+          gh issue create \
+            --title "CI Failure: ${{ github.ref_name }} - $(date +%Y-%m-%d)" \
+            --body-file failure-report.md \
+            --label "bug,ci-failure,automated"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Comment on existing issue
+        if: steps.check-issue.outputs.existing_issue != ''
+        run: |
+          echo "### Update: New failure at $(date -u +"%Y-%m-%d %H:%M:%S UTC")" > comment.md
+          echo "" >> comment.md
+          cat failure-report.md >> comment.md
+          gh issue comment ${{ steps.check-issue.outputs.existing_issue }} --body-file comment.md
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

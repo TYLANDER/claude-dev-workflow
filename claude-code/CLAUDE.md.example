@@ -1,0 +1,200 @@
+# [Project Name] - Claude Context
+
+<!-- Customize: Replace [Project Name] with your actual project name -->
+
+## Project Overview
+
+[Your project description. Include what the project does, who it serves, and
+how it is structured. For example: "[Project Name] is a [type of platform]
+built as a [monorepo/single app/microservices architecture] using [key
+technologies]. It powers [core functionality] and is deployed to [hosting
+providers]."]
+
+<!-- Customize: Replace the architecture diagram with your actual system topology -->
+
+## Architecture
+
+```
+┌─────────────────────────────────────────────────────────┐
+│                    Client Applications                    │
+├──────────────┬──────────────┬──────────────┬────────────┤
+│  [Web App]   │ [Admin App]  │ [Mobile App] │  [Other]   │
+│  (Next.js)   │  (Next.js)   │ (Swift/RN)   │            │
+│   Vercel     │   Vercel     │   Native     │            │
+└──────┬───────┴──────┬───────┴──────┬───────┴──────┬─────┘
+       │              │              │              │
+       └──────────────┴──────────────┴──────────────┘
+                               │
+                     ┌─────────▼─────────┐
+                     │   API Gateway     │
+                     │   [Framework]     │
+                     │   [Host]          │
+                     └─────────┬─────────┘
+                               │
+       ┌───────────────────────┼───────────────────────┐
+       │                       │                       │
+┌──────▼──────┐       ┌────────▼────────┐     ┌───────▼───────┐
+│ [Service A] │       │  [Service B]    │     │ [Service C]   │
+│ [Runtime]   │       │  [Runtime]      │     │ [Runtime]     │
+│ [Host]      │       │  [Host]         │     │ [Host]        │
+└─────────────┘       └─────────────────┘     └───────────────┘
+```
+
+<!-- Customize: Update technologies and versions to match your stack -->
+
+## Key Technologies
+
+| Layer            | Technology   | Version | Notes                              |
+| ---------------- | ------------ | ------- | ---------------------------------- |
+| Package Manager  | npm / pnpm   | -       | Update to match your stack         |
+| Build System     | Turborepo    | 2.x     | Or Nx, Lerna, Bazel, etc.          |
+| Web Framework    | Next.js      | 15.x    | Or Remix, Nuxt, SvelteKit, etc.    |
+| Mobile           | Swift / RN   | -       | Native or cross-platform           |
+| Backend          | Node.js      | 22.x    | Or .NET, Go, Python, Rust, etc.    |
+| Database         | PostgreSQL   | 16      | Or MySQL, MongoDB, etc.            |
+| Cache            | Redis        | 7       | Or Memcached, etc.                 |
+| Infrastructure   | Terraform    | 1.x     | Or Pulumi, CloudFormation, etc.    |
+| Deployment       | Vercel / AWS | -       | Or GCP, Azure, Railway, etc.       |
+
+## Directory Structure
+
+<!-- Customize: Adjust to match your actual project layout -->
+
+```
+/
+├── apps/
+│   ├── web-app/             # [Primary web application]
+│   ├── admin-app/           # [Admin/management UI]
+│   └── mobile-app/          # [Native mobile app]
+├── services/
+│   ├── api-gateway/         # [API Gateway]
+│   └── backend-service/     # [Main backend service]
+├── packages/
+│   ├── types/               # Shared types
+│   ├── ui/                  # Shared UI components
+│   └── config/              # Shared configuration
+├── infrastructure/          # IaC definitions
+└── .github/workflows/       # CI/CD pipelines
+```
+
+## CI/CD Pipeline
+
+### Workflows
+
+| Workflow                | Trigger                    | Purpose                            |
+| ----------------------- | -------------------------- | ---------------------------------- |
+| `ci.yml`                | Push/PR to main/develop    | Lint, test, build, security scan   |
+| `deploy-staging.yml`    | Push to develop            | Deploy to staging environment      |
+| `deploy-production.yml` | Push to main               | Deploy to production with approval |
+| `security-scan.yml`     | Push/PR + scheduled        | Security and dependency scanning   |
+
+### Environments
+
+<!-- Customize: Update branches and URLs for your project -->
+
+| Environment | Branch       | URL                          |
+| ----------- | ------------ | ---------------------------- |
+| Development | `feature/*`  | localhost                    |
+| Staging     | `develop`    | staging.[your-domain].com    |
+| Production  | `main`       | [your-domain].com            |
+
+## Code Conventions
+
+### Commit Messages
+
+Use [conventional commits](https://www.conventionalcommits.org/):
+
+- `feat:` - New features
+- `fix:` - Bug fixes
+- `docs:` - Documentation
+- `test:` - Tests
+- `refactor:` - Code refactoring
+- `chore:` - Maintenance
+- `perf:` - Performance improvements
+
+### Branch Naming
+
+- `feature/description` - New features
+- `fix/description` - Bug fixes
+- `hotfix/description` - Production hotfixes
+
+## Testing Strategy
+
+<!-- Customize: Update test frameworks and tools to match your stack -->
+
+| Level       | Framework        | Scope                              |
+| ----------- | ---------------- | ---------------------------------- |
+| Unit        | Vitest / Jest    | Functions, components, utilities   |
+| Integration | Testcontainers   | Service interactions, DB queries   |
+| E2E         | Playwright       | Full user flows in the browser     |
+| Contract    | Pact             | API contract verification          |
+
+## Commands
+
+<!-- Customize: Replace with your actual dev commands -->
+
+```bash
+# Development
+npm run dev                    # Start all apps in dev mode
+npm run build                  # Build all packages
+npm run lint                   # Lint all packages
+npm run test                   # Run all tests
+npm run test:e2e               # Run E2E tests
+
+# Monorepo filters (Turborepo example)
+npx turbo run build --filter=web-app
+npx turbo run test --filter='...[origin/main]'
+
+# Docker (if applicable)
+docker compose -f docker-compose.dev.yml up
+```
+
+## Verification Commands
+
+Claude should use these commands to validate work quality:
+
+<!-- Customize: Update commands to match your toolchain -->
+
+| Check      | Command                          | When to Use              |
+| ---------- | -------------------------------- | ------------------------ |
+| Unit Tests | `npm run test`                   | After any code changes   |
+| Type Check | `npx tsc --noEmit`              | After TypeScript changes |
+| Build      | `npm run build`                  | Before commits           |
+| Lint       | `npm run lint`                   | Before commits           |
+| E2E Tests  | `npx playwright test`           | After UI/flow changes    |
+
+### Verification Priority
+
+1. **Always** run type-check after TypeScript edits
+2. **Always** run relevant unit tests after any code change
+3. Build verification before any commit
+4. E2E tests for UI/flow changes in web apps
+
+## Environment Variables
+
+<!-- Customize: List the key env vars Claude needs to know about (never include actual values) -->
+
+Key environment variables (stored in `.env.local` for dev, CI secrets for deployments):
+
+- `DATABASE_URL` - Database connection string
+- `REDIS_URL` - Cache connection string
+- `API_KEY` - Third-party API key
+- `AUTH_SECRET` - Authentication secret
+- `NEXT_PUBLIC_API_URL` - Public API endpoint
+
+**Important:** Never commit `.env` files. Use `.env.example` templates with
+placeholder values. Claude should never write real secrets into any file.
+
+## Model Preferences
+
+- **Opus with extended thinking**: Recommended for complex coding tasks,
+  architectural decisions, and multi-file refactors
+- **Sonnet**: Acceptable for simple lookups, small edits, and quick questions
+
+## Contact
+
+<!-- Customize: Add your project and team info -->
+
+- Project: [Project Name]
+- Maintainer: [Your Name]
+- Repository: [GitHub URL]

@@ -1,0 +1,71 @@
+# Gitleaks Configuration for your-project
+# This file defines allowlists for known false positives
+
+title = "your-project Gitleaks Config"
+
+[extend]
+# Use the default gitleaks config as base
+useDefault = true
+
+# Allowlist for known false positives
+[allowlist]
+description = "Allowlist for false positives"
+
+# Paths to ignore (build artifacts, caches, etc.)
+paths = [
+    '''\.turbo/''',
+    '''\.next/''',
+    '''node_modules/''',
+    '''dist/''',
+    '''build/''',
+    '''coverage/''',
+]
+
+# Specific commits with known false positives can be listed here
+# commits = []
+
+# Regex patterns for secrets that are actually safe
+regexes = [
+    # Placeholder values (not real secrets)
+    '''sk_test_placeholder''',
+    '''dev-jwt-secret-minimum-32-characters-long''',
+
+    # Documentation examples
+    '''unique-client-generated-key''',
+    '''eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.\.\.''',
+
+    # Stripe publishable keys (meant to be public)
+    '''pk_test_[a-zA-Z0-9]+''',
+    '''pk_live_[a-zA-Z0-9]+''',
+]
+
+# Specific rules to modify
+[[rules]]
+id = "hashicorp-tf-password"
+description = "Terraform password variable names (references to Key Vault, not actual passwords)"
+allowlist = { regexes = [
+    # These are Key Vault secret names, not actual passwords
+    '''"acr-password"''',
+    '''"wage-acr-password"''',
+    '''password_secret_name\s*=\s*"[a-z-]+"''',
+]}
+
+[[rules]]
+id = "generic-api-key"
+description = "Generic API key with additional allowlists"
+allowlist = { regexes = [
+    # Git commit hashes in turbo cache files
+    '''"[a-f0-9]{40}"''',
+    # Next.js preview/encryption keys (auto-generated, local only)
+    '''previewModeSigningKey''',
+    '''previewModeEncryptionKey''',
+    '''encryption\.key''',
+]}
+
+[[rules]]
+id = "curl-auth-header"
+description = "Curl auth header examples in documentation"
+allowlist = { paths = [
+    '''README\.md''',
+    '''docs/''',
+]}

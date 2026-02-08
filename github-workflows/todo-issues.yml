@@ -1,0 +1,48 @@
+name: TODO to Issue
+
+on:
+  push:
+    branches: [main] # Conservative: only create issues from main branch
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run (no issues created)'
+        required: false
+        default: 'false'
+        type: boolean
+
+jobs:
+  todo-to-issue:
+    name: Convert TODOs to Issues
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: TODO to Issue
+        uses: alstr/todo-to-issue-action@v4
+        with:
+          CLOSE_ISSUES: true
+          INSERT_ISSUE_URLS: false # Don't modify source files
+          AUTO_ASSIGN: true
+          IDENTIFIERS: |
+            [
+              {"name": "TODO", "labels": ["enhancement", "tech-debt", "automated"]},
+              {"name": "FIXME", "labels": ["bug", "automated"]},
+              {"name": "HACK", "labels": ["tech-debt", "refactor", "automated"]}
+            ]
+          IGNORE: |
+            node_modules/
+            .next/
+            dist/
+            build/
+            coverage/
+            .turbo/
+            *.min.js
+            *.bundle.js
+            vendor/
+            packages/*/dist/
+            apps/*/dist/
+            services/*/dist/

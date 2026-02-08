@@ -1,0 +1,185 @@
+{
+  "scope_errors": [
+    {
+      "pattern": "cannot find type '(.+?)' in scope",
+      "category": "missing_import",
+      "description": "Type is not accessible in current scope",
+      "fixes": [
+        "add_import",
+        "check_target_membership",
+        "fix_module",
+        "verify_file_exists"
+      ],
+      "automated_fix": true
+    },
+    {
+      "pattern": "use of unresolved identifier '(.+?)'",
+      "category": "missing_import",
+      "description": "Identifier is not defined or imported",
+      "fixes": [
+        "add_import",
+        "check_spelling",
+        "check_target_membership",
+        "verify_declaration"
+      ],
+      "automated_fix": true
+    },
+    {
+      "pattern": "type '(.+?)' does not conform to protocol '(.+?)'",
+      "category": "protocol_conformance",
+      "description": "Type missing protocol implementation",
+      "fixes": [
+        "add_protocol_stubs",
+        "check_protocol_requirements",
+        "verify_imports"
+      ],
+      "automated_fix": false
+    }
+  ],
+  "module_errors": [
+    {
+      "pattern": "no such module '(.+?)'",
+      "category": "missing_module",
+      "description": "Module not found",
+      "fixes": [
+        "install_dependency",
+        "fix_module_map",
+        "check_framework_search_paths",
+        "verify_package_resolved"
+      ],
+      "automated_fix": true
+    },
+    {
+      "pattern": "could not build module '(.+?)'",
+      "category": "module_build_failure",
+      "description": "Module failed to build",
+      "fixes": [
+        "clean_module_cache",
+        "check_module_dependencies",
+        "verify_swift_version"
+      ],
+      "automated_fix": true
+    }
+  ],
+  "file_errors": [
+    {
+      "pattern": "error: Build input file cannot be found: '(.+?)'",
+      "category": "missing_file",
+      "description": "File referenced in project but not found",
+      "fixes": [
+        "remove_reference",
+        "locate_file",
+        "restore_file",
+        "check_git_status"
+      ],
+      "automated_fix": true
+    },
+    {
+      "pattern": "error reading '(.+?)'",
+      "category": "file_read_error",
+      "description": "Cannot read file",
+      "fixes": [
+        "check_permissions",
+        "verify_encoding",
+        "check_file_corruption"
+      ],
+      "automated_fix": false
+    }
+  ],
+  "duplicate_errors": [
+    {
+      "pattern": "Multiple commands produce '(.+?)'",
+      "category": "duplicate_output",
+      "description": "Multiple build phases produce same output",
+      "fixes": [
+        "remove_duplicate",
+        "clean_build_phases",
+        "check_copy_bundle_resources"
+      ],
+      "automated_fix": true
+    },
+    {
+      "pattern": "duplicate symbol _(.+?) in:",
+      "category": "duplicate_symbol",
+      "description": "Symbol defined multiple times",
+      "fixes": [
+        "remove_duplicate_files",
+        "check_static_libraries",
+        "verify_link_settings"
+      ],
+      "automated_fix": false
+    }
+  ],
+  "signing_errors": [
+    {
+      "pattern": "Signing for \"(.+?)\" requires a development team",
+      "category": "missing_team",
+      "description": "Development team not selected",
+      "fixes": [
+        "select_team",
+        "update_project_settings",
+        "check_automatic_signing"
+      ],
+      "automated_fix": false
+    },
+    {
+      "pattern": "Provisioning profile \"(.+?)\" doesn't include signing certificate",
+      "category": "provisioning_mismatch",
+      "description": "Certificate doesn't match provisioning profile",
+      "fixes": [
+        "update_provisioning_profile",
+        "check_certificate_validity",
+        "regenerate_profiles"
+      ],
+      "automated_fix": false
+    }
+  ],
+  "swift_errors": [
+    {
+      "pattern": "swift compiler error: '(.+?)'",
+      "category": "compiler_error",
+      "description": "Swift compilation failed",
+      "fixes": [
+        "check_swift_version",
+        "verify_syntax",
+        "clean_build_folder"
+      ],
+      "automated_fix": false
+    },
+    {
+      "pattern": "'(.+?)' is only available in iOS ([0-9.]+) or newer",
+      "category": "availability_error",
+      "description": "API not available for deployment target",
+      "fixes": [
+        "add_availability_check",
+        "increase_deployment_target",
+        "use_alternative_api"
+      ],
+      "automated_fix": false
+    }
+  ],
+  "linker_errors": [
+    {
+      "pattern": "Undefined symbols for architecture (.+?):",
+      "category": "undefined_symbol",
+      "description": "Symbol not found during linking",
+      "fixes": [
+        "add_missing_framework",
+        "check_library_search_paths",
+        "verify_architectures"
+      ],
+      "automated_fix": false
+    },
+    {
+      "pattern": "ld: framework not found (.+?)$",
+      "category": "missing_framework",
+      "description": "Framework not found",
+      "fixes": [
+        "add_framework",
+        "check_framework_search_paths",
+        "verify_framework_exists"
+      ],
+      "automated_fix": true
+    }
+  ]
+}

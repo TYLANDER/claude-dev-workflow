@@ -1,0 +1,192 @@
+name: AI Code Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    # Don't block PRs if review fails - it's an optional enhancement
+    continue-on-error: true
+    # Don't run on draft PRs or dependabot PRs
+    if: |
+      !github.event.pull_request.draft &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Get changed files
+        id: changed-files
+        run: |
+          # Get the list of changed files in this PR
+          CHANGED_FILES=$(gh pr diff ${{ github.event.pull_request.number }} --name-only)
+          echo "files<<EOF" >> $GITHUB_OUTPUT
+          echo "$CHANGED_FILES" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+          # Count files
+          FILE_COUNT=$(echo "$CHANGED_FILES" | wc -l | tr -d ' ')
+          echo "count=$FILE_COUNT" >> $GITHUB_OUTPUT
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Get PR diff
+        id: diff
+        run: |
+          # Get the diff for analysis
+          gh pr diff ${{ github.event.pull_request.number }} > pr_diff.txt
+
+          # Limit diff size to avoid overwhelming the AI
+          head -c 50000 pr_diff.txt > pr_diff_limited.txt
+
+          # Check if diff was truncated
+          if [ $(wc -c < pr_diff.txt) -gt 50000 ]; then
+            echo "truncated=true" >> $GITHUB_OUTPUT
+          else
+            echo "truncated=false" >> $GITHUB_OUTPUT
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Analyze changes
+        id: analyze
+        run: |
+          # Categorize the changes
+          TS_FILES=$(echo "${{ steps.changed-files.outputs.files }}" | grep -E '\.(ts|tsx)$' | wc -l || echo "0")
+          TEST_FILES=$(echo "${{ steps.changed-files.outputs.files }}" | grep -E '\.(test|spec)\.(ts|tsx)$' | wc -l || echo "0")
+          CONFIG_FILES=$(echo "${{ steps.changed-files.outputs.files }}" | grep -E '\.(json|yml|yaml)$' | wc -l || echo "0")
+          WORKFLOW_FILES=$(echo "${{ steps.changed-files.outputs.files }}" | grep -E '\.github/workflows/' | wc -l || echo "0")
+
+          echo "ts_files=$TS_FILES" >> $GITHUB_OUTPUT
+          echo "test_files=$TEST_FILES" >> $GITHUB_OUTPUT
+          echo "config_files=$CONFIG_FILES" >> $GITHUB_OUTPUT
+          echo "workflow_files=$WORKFLOW_FILES" >> $GITHUB_OUTPUT
+
+          # Generate change summary
+          SUMMARY="**Change Summary:**\n"
+          SUMMARY+="- TypeScript/React files: ${TS_FILES}\n"
+          SUMMARY+="- Test files: ${TEST_FILES}\n"
+          SUMMARY+="- Config files: ${CONFIG_FILES}\n"
+          SUMMARY+="- Workflow files: ${WORKFLOW_FILES}\n"
+
+          echo "summary<<EOF" >> $GITHUB_OUTPUT
+          echo -e "$SUMMARY" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      - name: Check for potential issues
+        id: issues
+        run: |
+          ISSUES=""
+          WARNINGS=""
+
+          # Check if TypeScript changes exist without corresponding tests
+          if [ "${{ steps.analyze.outputs.ts_files }}" -gt 0 ] && [ "${{ steps.analyze.outputs.test_files }}" -eq 0 ]; then
+            WARNINGS+="- No test files were modified. Consider adding tests for the new code.\n"
+          fi
+
+          # Check for large PRs
+          if [ "${{ steps.changed-files.outputs.count }}" -gt 20 ]; then
+            WARNINGS+="- This PR changes many files (${{ steps.changed-files.outputs.count }}). Consider breaking it into smaller PRs for easier review.\n"
+          fi
+
+          # Check for sensitive file changes
+          SENSITIVE_CHANGES=$(echo "${{ steps.changed-files.outputs.files }}" | grep -E '\.(env|secret|credential|key)' || true)
+          if [ -n "$SENSITIVE_CHANGES" ]; then
+            ISSUES+="- Sensitive file patterns detected. Please verify no secrets are being committed.\n"
+          fi
+
+          # Check for workflow changes
+          if [ "${{ steps.analyze.outputs.workflow_files }}" -gt 0 ]; then
+            WARNINGS+="- CI/CD workflow files were modified. These changes will affect the build pipeline.\n"
+          fi
+
+          # Check diff for common issues
+          if grep -q "console\.log" pr_diff_limited.txt 2>/dev/null; then
+            WARNINGS+="- Found \`console.log\` statements in the diff. Consider removing debug logging before merging.\n"
+          fi
+
+          if grep -q "TODO" pr_diff_limited.txt 2>/dev/null; then
+            WARNINGS+="- Found TODO comments in the changes. Consider addressing them or creating issues.\n"
+          fi
+
+          echo "issues<<EOF" >> $GITHUB_OUTPUT
+          echo -e "$ISSUES" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+          echo "warnings<<EOF" >> $GITHUB_OUTPUT
+          echo -e "$WARNINGS" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      - name: Post review comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const summary = `${{ steps.analyze.outputs.summary }}`;
+            const issues = `${{ steps.issues.outputs.issues }}`;
+            const warnings = `${{ steps.issues.outputs.warnings }}`;
+            const truncated = ${{ steps.diff.outputs.truncated }};
+            const fileCount = ${{ steps.changed-files.outputs.count }};
+
+            let body = `## Automated Code Review\n\n`;
+            body += `${summary}\n`;
+
+            if (issues.trim()) {
+              body += `### Issues Found\n${issues}\n`;
+            }
+
+            if (warnings.trim()) {
+              body += `### Suggestions\n${warnings}\n`;
+            }
+
+            if (truncated) {
+              body += `\n> Note: This PR has a large diff that was truncated for analysis.\n`;
+            }
+
+            body += `\n---\n`;
+            body += `### Review Checklist\n`;
+            body += `- [ ] Code follows project conventions\n`;
+            body += `- [ ] Tests cover new functionality\n`;
+            body += `- [ ] No secrets or sensitive data committed\n`;
+            body += `- [ ] Documentation updated if needed\n`;
+            body += `\n_Automated review powered by GitHub Actions_`;
+
+            // Find existing bot comment
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+
+            const botComment = comments.find(comment =>
+              comment.user.type === 'Bot' &&
+              comment.body.includes('## Automated Code Review')
+            );
+
+            if (botComment) {
+              // Update existing comment
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: botComment.id,
+                body: body
+              });
+            } else {
+              // Create new comment
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body: body
+              });
+            }

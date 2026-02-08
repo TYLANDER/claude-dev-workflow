@@ -1,0 +1,123 @@
+# Dependencies
+node_modules/
+*/node_modules/
+packages/*/node_modules/
+apps/*/node_modules/
+services/*/node_modules/
+
+# Build outputs
+dist/
+build/
+out/
+*.dll
+*.exe
+bin/
+obj/
+.next/
+.nuxt/
+
+# Mobile specific
+*.ipa
+*.apk
+*.aab
+**/ios/Pods/
+ios/Pods/
+Pods/
+android/.gradle/
+android/app/build/
+*.xcworkspace/xcuserdata/
+*.pbxuser
+*.mode1v3
+*.mode2v3
+*.perspectivev3
+*.xcuserstate
+*.xcscmblueprint
+*.xcscheme
+*.hmap
+*.dSYM.zip
+*.dSYM
+
+# Xcode backup files
+*.pbxproj.backup*
+**/project.pbxproj.backup*
+*.xcodeproj/*.backup
+
+# Swift backup files
+*_OLD_BACKUP.swift
+*_backup.swift
+*.swift.bak
+
+# Environment files
+.env
+.env.*
+!.env.example
+*.local
+
+# IDE
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Logs
+logs/
+*.log
+*.log.*
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+lerna-debug.log*
+build.log*
+xcodebuild.log*
+
+# Testing
+coverage/
+*.coverage
+.nyc_output/
+test-results/
+
+# Infrastructure
+*.tfstate
+*.tfstate.*
+.terraform/
+*.tfvars
+!example.tfvars
+
+# Azure/Cloud
+*.azureauth
+.azure/
+
+# Certificates and Keys
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+*.cache
+.vercel
+
+# Archived legacy code
+.archive/
+
+# Claude swarm (nested git repo, manage separately)
+claude-swarm/
+
+# XCFrameworks (downloaded separately - large binaries)
+*.xcframework/
+*.xcframework.zip
+
+# Terraform secrets
+terraform.tfvars
+*.tfvars
+!*.tfvars.example
